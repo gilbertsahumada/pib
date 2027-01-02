@@ -6,8 +6,10 @@ priv const MCP_VERBS: [str; 10] = ["list", "add", "allow", "check", "login", "lo
 priv const MCP_USAGE: str = "usage: pib mcp                                   the servers you have
        pib mcp add <name> -- <command> [args]    adds one that pib starts on this computer
        pib mcp add <name> <https://...>          adds one at an address
-       pib mcp allow <name>                      shows what it runs, asks you, and has it run from then on
-           --changes                             the model can change things with it, and not only look; for add too
+       pib mcp allow <name>                      shows what it runs, asks you, and has it run from then on. Also
+                                                 changes which of its tools the model can use. For add too:
+           --write                               all of them, not only those that read
+           --tools <names>                       these, with commas; find_* is all that start with find_
        pib mcp check [name]                      starts it, and says which tools it has
        pib mcp login <name>                      signs in to one at an address, in your browser
            --no-browser                          only says which page to open
@@ -22,8 +24,8 @@ For add, before the command or the address:
   --about <text>       what it is for, which tells the model when to use it
   -l, --local          only for this project, in its .pib/mcp.json
 
-Without a terminal, all but list and check need --yes, which answers for you. The model can only look then, unless
-you add --changes."
+Without a terminal, all but list and check need --yes, which answers for you. The model can only use the tools that
+read then, unless you add --write or --tools."
 
 /// Whether the arguments are for this rather than a message to the model.
 pub fn mcp_arguments(args: Vec<str>) -> bool {
@@ -47,7 +49,8 @@ priv struct McpWords {
     about: str = ""
     here: bool = false
     yes: bool = false
-    changes: bool = false
+    write: bool = false
+    tools: Option<str> = .None
     browser: bool = true
     help: bool = false
     approve: Option<bool> = .None
@@ -72,7 +75,7 @@ priv fn mcp_words(args: Vec<str>) -> McpWords {
             for k in i..args.len() { out.command.push(args[k].clone()) }
             return out
         }
-        if arg == "--env" || arg == "-e" || arg == "--header" || arg == "-H" || arg == "--url" || arg == "--about" || arg == "--description" {
+        if arg == "--env" || arg == "-e" || arg == "--header" || arg == "-H" || arg == "--url" || arg == "--about" || arg == "--description" || arg == "--tools" {
             if i >= args.len() {
                 out.problem = "$arg needs a value"
                 return out
@@ -81,6 +84,10 @@ priv fn mcp_words(args: Vec<str>) -> McpWords {
             i += 1
             if arg.ends_with("about") || arg.ends_with("description") {
                 out.about = value
+                continue
+            }
+            if arg == "--tools" {
+                out.tools = .Some(value)
                 continue
             }
             if arg == "--url" {
@@ -107,8 +114,8 @@ priv fn mcp_words(args: Vec<str>) -> McpWords {
             out.here = true
         } else if arg == "--yes" {
             out.yes = true
-        } else if arg == "--changes" {
-            out.changes = true
+        } else if arg == "--write" {
+            out.write = true
         } else if arg == "--no-browser" {
             out.browser = false
         } else if arg == "-h" || arg == "--help" {
@@ -132,6 +139,8 @@ pub fn run_mcp_command(args: Vec<str>) -> u8 needs { Sys, std.sys.Tty } {
         let _ = out_line(MCP_USAGE)
         return 0
     }
+    if verb != "add" && verb != "allow" && (w.write || w.tools is .Some(_)) { w.problem = "--write and --tools go with pib mcp add and pib mcp allow" }
+    if w.write && w.tools is .Some(_) { w.problem = "--write is for all the tools, and --tools for some: use one of them" }
     let wants_name: bool = verb != "list" && verb != "check"
     if w.problem.len() > 0 || !is_mcp_verb(verb) || wants_name && w.words.len() != 2 || w.words.len() > 2 || verb == "add" && w.command.len() == 0 {
         std.sys.Stdio.eprintln(if w.problem.len() > 0 { w.problem } else { MCP_USAGE })
@@ -161,7 +170,7 @@ pub fn run_mcp_command(args: Vec<str>) -> u8 needs { Sys, std.sys.Tty } {
         .None => return complain("There is no MCP server called ${plain_text(w.words[1])}. pib mcp lists them"),
     }
     if verb == "allow" { return allow_mcp_here(config, m, w) }
-    if verb == "login" { return sign_in_to_mcp(config, set, m, w.browser) }
+    if verb == "login" { return sign_in_to_mcp(config, set, m, w, false) }
     if verb == "logout" { return sign_out_of_mcp(config, m) }
     if verb == "remove" && has_grant(grants_file(config.dir), m.sign_in_key()) { let _ = sign_out_of_mcp(config, m) }
     let why: str = if verb == "remove" { remove_mcp(config.dir, m) } else { switch_mcp(m, verb == "on") }
@@ -185,52 +194,172 @@ priv fn add_here(config: Config, cwd: str, set: McpSet, w: McpWords) -> u8 needs
         .Err(why) => return complain(why),
     }
     if set.list.any({ old => old.name == m.name && old.project == m.project }) { return complain("There is already one called ${m.name}: pib mcp remove ${m.name}, and add it again") }
+    // That one would go before it here, and what is said of this one would be for that.
+    if !w.here && set.list.any({ old => old.name == m.name }) { return complain("This project has one called ${m.name} already. Give it another name") }
     let _ = out_line("${m.name}\n  ${std.text.join(m.warning(config.home, config.settings.secret_env), "\n  ")}")
     if !w.yes && !says_yes("Let the MCP server ${m.name} run?") {
         let _ = out_line("It has not been added")
         return 1
     }
-    let why: str = add_mcp(config.dir, m, may_change(m, w))
+    let why: str = add_mcp(config.dir, m, first_reach(w))
     if why.len() > 0 { return complain(why) }
-    check_new_mcp(config, mcp_set(config.dir, config.home, if config.trusted() { cwd } else { "" }), m.name, w.browser)
+    check_new_mcp(config, mcp_set(config.dir, config.home, if config.trusted() { cwd } else { "" }), m.name, w, false)
 }
 
 priv fn allow_mcp_here(config: Config, m: McpServer, w: McpWords) -> u8 needs { Sys, std.sys.Tty } {
     if m.state == .Wrong { return complain("${m.name} can't run: ${m.problem}") }
+    if m.state == .Off && w.tools is .Some(_) { return complain("${m.name} is off, so nobody knows which tools it has. pib mcp on ${m.name} turns it on") }
     let _ = out_line("${m.name}\n  ${std.text.join(m.warning(config.home, config.settings.secret_env), "\n  ")}")
     // One that runs already is only asked about for what the model may do.
     if m.state != .On && !w.yes && !says_yes(if m.state == .Changed { "Let this version of ${m.name} run instead of the one you allowed?" } else { "Let the MCP server ${m.name} run?" }) {
         let _ = out_line("It stays out, and has not run")
         return 1
     }
-    let why: str = allow_mcp(config.dir, m, may_change(m, w))
+    let why: str = allow_mcp(config.dir, m, if m.state == .On && w.tools is .Some(_) { .Unasked } else { first_reach(w) })
     if why.len() > 0 { return complain(why) }
     if m.state == .Off {
         let _ = out_line("${m.name} is allowed. It is off: pib mcp on ${m.name} turns it on")
         return 0
     }
-    check_new_mcp(config, mcp_set(config.dir, config.home, m.project), m.name, w.browser)
+    check_new_mcp(config, mcp_set(config.dir, config.home, m.project), m.name, w, m.state == .On)
 }
 
-/// Whether the model can use the tools of `m` that change things.
-priv fn may_change(m: McpServer, w: McpWords) -> bool needs { Sys } { w.changes || !w.yes && says_yes("Can the model also change things with ${m.name}? If not, it only looks") }
+/// What the model can use until it is known which tools there are.
+priv fn first_reach(w: McpWords) -> McpReach { if w.write { .All } else if w.tools is .Some(_) { .These { tools: [] } } else if w.yes { .Look } else { .Unasked } }
 
-/// Starts one that was just allowed. If it wants the user to sign in and they are there, goes on with that.
-priv fn check_new_mcp(config: Config, set: McpSet, name: str, browser: bool) -> u8 needs { Sys, std.sys.Tty } {
-    let locked: bool = false
-    let code: u8 = check_these(config, set, name, mut locked)
-    if !locked || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { return code }
-    sign_in_to_mcp(config, set, set.find(name) ?? return code, browser)
+priv fn in_terminal() -> bool needs { std.sys.Stdio } { std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) }
+
+/// Starts one that is allowed, and asks what the model can use of it. If it wants the user to sign in and
+/// they are there, goes on with that first. With `anew` it asks even if that has been said already.
+priv fn check_new_mcp(config: Config, set: McpSet, name: str, w: McpWords, anew: bool) -> u8 needs { Sys, std.sys.Tty } {
+    let seen: McpSight = McpSight {}
+    let code: u8 = check_these(config, set, name, mut seen, false)
+    let m: McpServer = set.find(name) ?? return code
+    if seen.locked && in_terminal() { return sign_in_to_mcp(config, set, m, w, anew) }
+    if code > 0 { return not_settled(config, set, m, w, anew) }
+    settle_reach(config, set, m, seen.tools, w, anew)
 }
 
-priv fn sign_in_to_mcp(config: Config, set: McpSet, m: McpServer, browser: bool) -> u8 needs { Sys, std.sys.Tty } {
+/// It does not work, so nobody knows which tools it has. What the model can use of it can still be less.
+priv fn not_settled(config: Config, set: McpSet, m: McpServer, w: McpWords, anew: bool) -> u8 needs { Sys } {
+    if w.tools is .Some(_) {
+        std.sys.Stdio.eprintln(if anew { "What the model can use has not changed" } else { "The model can't use any of its tools until it works and you say again which ones: pib mcp allow ${m.name} --tools" })
+    } else if anew && !w.yes && !w.write && in_terminal() { let _ = settle_reach(config, set, m, [], w, true) }
+    1
+}
+
+/// Has the model use the tools of `m` that the user says, or asks for them.
+priv fn settle_reach(config: Config, set: McpSet, m: McpServer, tools: Vec<McpTool>, w: McpWords, anew: bool) -> u8 needs { Sys } {
+    // While it started, or the user signed in, they may have said something elsewhere.
+    let now: McpServer = same_now(set, m) ?? return complain("${m.name} has been changed or taken off meanwhile, so nothing has changed")
+    let answer: Option<McpReach> = .None
+    if w.tools is .Some(text) {
+        answer = match picked_tools(tools, text) {
+            .Ok(names) => .Some(.These { tools: names }),
+            .Err(why) => return complain("$why. ${reach_told(now, tools)}"),
+        }
+    } else if !w.yes && !w.write && in_terminal() && (anew || now.to_choose(tools)) { answer = ask_reach(now, tools) }
+    // Without an answer it stays as it is, which is not for this to write down.
+    if answer is .Some(reach) {
+        let why: str = reach_mcp(config.dir, m, reach)
+        if why.len() > 0 { return complain(why) }
+    }
+    tell_reach(same_now(set, m) ?? now, tools)
+    0
+}
+
+/// Server `m` as the files have it now, if it is still that one.
+priv fn same_now(set: McpSet, m: McpServer) -> Option<McpServer> needs { std.sys.Fs } {
+    let fresh: McpSet = set.clone()
+    let _ = fresh.refresh()
+    let now: McpServer = fresh.find(m.name) ?? return .None
+    if now.sha == m.sha && now.project == m.project && now.state == .On { .Some(now) } else { .None }
+}
+
+/// The names of the `tools` that `text` has, where `*` stands for anything.
+priv fn picked_tools(tools: Vec<McpTool>, text: str) -> Result<Vec<str>, str> {
+    let out: Vec<str> = []
+    for part in comma_list(text) {
+        let found: bool = false
+        for t in tools {
+            if !names_tool([part.clone()], t.name) { continue }
+            found = true
+            if !out.contains(t.name) { out.push(t.name.clone()) }
+        }
+        if !found { return .Err("It has no tool called \"${brief(part, 80)}\"") }
+    }
+    if out.len() == 0 { .Err("No tools were named") } else { .Ok(out) }
+}
+
+/// What the user says, or nothing if it stays as it is. Without `tools` nobody knows which ones it has.
+priv fn ask_reach(m: McpServer, tools: Vec<McpTool>) -> Option<McpReach> needs { Sys } {
+    let (reading, rest) = sorted_tools(tools)
+    let _ = out_line("\nWhat can the model use of ${m.name}?")
+    let _ = out_line(if tools.len() == 0 { "  1  Read only" } else if reading.len() > 0 { "  1  Read only (${plural(reading.len(), "tool")}): ${some_names(tool_names(reading), 55)}" } else { "  1  None for now, as it doesn't say of any that it only reads" })
+    let _ = out_line("  2  Read and write${if tools.len() > 0 { " (all ${tools.len()})" } else { "" }}${if rest.len() > 0 { ": also ${some_names(tool_names(rest), 50)}" } else { "" }}")
+    if tools.len() > 0 { let _ = out_line("  3  Choose the tools") }
+    let usual: str = match m.reach {
+        .All => "2",
+        .These { .. } => "3",
+        _ => "1",
+    }
+    loop {
+        let said: str = typed_line("${if tools.len() > 0 { "1, 2 or 3" } else { "1 or 2" }}, or Enter ${if usual == "3" { "to leave it as it is" } else { "for $usual" }}: ") ?? return .None
+        if said.len() == 0 && usual != "1" { return .None }
+        if said.len() == 0 || said == "1" { return .Some(.Look) }
+        if said == "2" { return .Some(.All) }
+        if said == "3" && tools.len() > 0 { break }
+    }
+    for (lead, some) in [("Read only", reading), ("May change things", rest)] { if some.len() > 0 { let _ = out_line("\n$lead: ${one_line(std.text.join(tool_names(some), ", "))}") } }
+    loop {
+        let text: str = typed_line("\nTheir names, with commas; find_* is all that start with find_: ") ?? return .None
+        if text.len() == 0 { return .None }
+        match picked_tools(tools, text) {
+            .Ok(names) => return .Some(.These { tools: names }),
+            .Err(why) => {
+                let _ = out_line(why)
+            },
+        }
+    }
+}
+
+/// Says which of the `tools` of `m` the model can use, and how to change that.
+priv fn tell_reach(m: McpServer, tools: Vec<McpTool>) needs { Sys } {
+    if tools.len() == 0 { return }
+    let rest: Vec<str> = []
+    for t in tools { if !m.reach.lets(t.name, t.looks) { rest.push(t.name.clone()) } }
+    let _ = out_line("${reach_told(m, tools)}${if rest.len() > 0 { "\nNot ${if rest.len() == tools.len() { "these" } else { "the other ${rest.len()}" }}${if m.reach is .These { .. } { "" } else { ", which may change things" }}: ${some_names(rest, 40)}\n`pib mcp allow ${m.name}` changes that" } else { "" }}")
+}
+
+/// What the model can use of `m`, which has `tools`, in a line.
+fn reach_told(m: McpServer, tools: Vec<McpTool>) -> str {
+    let names: Vec<str> = []
+    for t in tools { if m.reach.lets(t.name, t.looks) { names.push(t.name.clone()) } }
+    if names.len() == 0 { return "The model can't use any of its tools" }
+    let which: str = if names.len() == tools.len() { "all its tools" } else { "${names.len()} of its ${tools.len()} tools${if m.reach is .These { .. } { "" } else { ", which only read" }}" }
+    "The model can use $which: ${some_names(names, 50)}"
+}
+
+/// The same of one that may not run now, in a few words.
+fn reach_text(m: McpServer) -> str {
+    match m.reach {
+        .All => "read and write",
+        .These { tools } => "the model can use ${tools.len()}",
+        _ => "read only",
+    }
+}
+
+priv fn sign_in_to_mcp(config: Config, set: McpSet, m: McpServer, w: McpWords, anew: bool) -> u8 needs { Sys, std.sys.Tty } {
     if m.url.len() == 0 { return complain("${m.name} runs on this computer, and nobody signs in to it from here") }
     if m.keyed() { return complain("${m.name} has a key in its headers, and that is what it gets") }
     if m.state != .On { return complain("${m.name} does not run: ${mcp_state_text(m)}") }
     let s: SignIn = start_mcp_sign_in(grants_file(config.dir), m.place(), config.settings.network.proxy)
-    sign_in_here(mut s, browser)
+    sign_in_here(mut s, w.browser)
     let code: u8 = auth_end(move s, "")
-    if code > 0 { code } else { check_mcp(config, set, m.name) }
+    if code > 0 { return code }
+    let seen: McpSight = McpSight {}
+    code = check_these(config, set, m.name, mut seen, false)
+    if code > 0 { not_settled(config, set, m, w, anew) } else { settle_reach(config, set, m, seen.tools, w, anew) }
 }
 
 priv fn sign_out_of_mcp(config: Config, m: McpServer) -> u8 needs { Sys } {
@@ -245,12 +374,12 @@ priv fn sign_out_of_mcp(config: Config, m: McpServer) -> u8 needs { Sys } {
 
 /// Starts `name`, or all that may run, and says which tools each one has.
 priv fn check_mcp(config: Config, set: McpSet, name: str) -> u8 needs { Sys } {
-    let locked: bool = false
-    check_these(config, set, name, mut locked)
+    let seen: McpSight = McpSight {}
+    check_these(config, set, name, mut seen, true)
 }
 
-/// The same. Says in `locked` whether one wants the user to sign in.
-priv fn check_these(config: Config, set: McpSet, name: str, mut locked: bool) -> u8 needs { Sys } {
+/// The same. `last` is how the last one of them is, and `tells` has it say what the model can use.
+priv fn check_these(config: Config, set: McpSet, name: str, mut last: McpSight, tells: bool) -> u8 needs { Sys } {
     let which: Vec<McpServer> = []
     for m in set.on() {
         if name.len() == 0 || m.name == name { which.push(m.clone()) }
@@ -277,19 +406,15 @@ priv fn check_these(config: Config, set: McpSet, name: str, mut locked: bool) ->
         for r in servers.take() {
             waits -= 1
             let m: McpServer = set.find(r.key) ?? continue
+            last = servers.sight(m)
             if r.failed {
                 std.sys.Stdio.eprintln(mcp_output(r).content[0].text)
-                if servers.sight(m).locked { locked = true }
                 code = 1
                 continue
             }
-            let seen: McpSight = servers.sight(m)
-            let (names, rest): (Vec<str>, Vec<str>) = ([], [])
-            for t in seen.tools { if m.changes || t.looks { names.push(t.name.clone()) } else { rest.push(t.name.clone()) } }
-            let _ = note_mcp(config.dir, m, seen.says, seen.tools)
-            let all: str = plural(seen.tools.len(), "tool")
-            let _ = out_line("${m.name} works, with $all${if rest.len() > 0 && names.len() > 0 { ". The model can use those that only look" } else { "" }}${if names.len() > 0 { ": ${one_line(std.text.join(names, ", "))}" } else { "" }}")
-            if rest.len() > 0 { let _ = out_line("It can't use ${if names.len() == 0 { "any, as all" } else { "those that" }} may change things: ${one_line(std.text.join(rest, ", "))}\n`pib mcp allow ${m.name} --changes` lets it") }
+            let _ = note_mcp(config.dir, m, last.says, last.tools)
+            let _ = out_line("${m.name} works, with ${plural(last.tools.len(), "tool")}")
+            if tells { tell_reach(m, last.tools) }
         }
     }
     servers.finish()
@@ -300,7 +425,7 @@ priv fn check_these(config: Config, set: McpSet, name: str, mut locked: bool) ->
 /// How a server is, in words.
 fn mcp_state_text(m: McpServer) -> str {
     match m.state {
-        .On => "${if m.tools.len() > 0 { plural(m.tools.len(), "tool") } else { "on" }}, ${if m.changes { "can change things" } else { "only to look" }}",
+        .On => "${if m.tools.len() >= 200 { "200 tools or more" } else if m.tools.len() > 0 { plural(m.tools.len(), "tool") } else { "on" }}, ${reach_text(m)}",
         .New => "not allowed yet",
         .Changed => "changed since you allowed it",
         .Off => "off",

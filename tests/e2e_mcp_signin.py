@@ -262,7 +262,7 @@ def test_mcp_signin_stopped(box):
             until("it goes on", lambda: called(f"on {turn}"))
             p.stdin.close(), p.stdout.close(), p.wait(15)
         # What the user takes back while the key is renewed is not done either.
-        box.pib("mcp", "allow", "door", "--yes", "--changes")
+        box.pib("mcp", "allow", "door", "--yes", "--write")
         gate.how["slow"] = 1.5
         change(box, expires=1)
         p = start(box, "--threads", "--no-session", scn(use("rename", "door"), say("END")))
@@ -348,8 +348,8 @@ def test_mcp_signin_app(box):
 
 
 def test_mcp_signin_paste(box):
-    """From another machine the address is pasted in the terminal. One that is not of this sign-in changes nothing."""
-    with Gate(box) as gate:
+    """From another machine the address is pasted in the terminal. One that is not of this sign-in changes nothing. What the model can use is asked after it, when the tools are known."""
+    with Gate(box, modes=["writes"]) as gate:
         t = box.term("mcp", "login", "door", "--no-browser")
         assert t.wait_for(r"Open this page in your browser[\s\S]*paste it here"), t.screen.text()
         until("the whole address", lambda: re.search(r"code_challenge=\S+", re.sub(r"\n", "", t.screen.text())))
@@ -363,9 +363,21 @@ def test_mcp_signin_paste(box):
         t = box.term("mcp", "add", "again", gate.far.url)
         assert t.wait_for(r"Let the MCP server again run\?"), t.screen.text()
         t.send("y\r")
-        assert t.wait_for(r"Can the model also change things with again\?"), t.screen.text()
-        t.send("n\r")
-        assert t.wait_for(r"wants the user to sign in[\s\S]*Your browser is opening this page[\s\S]*Signed in to again[\s\S]*again works, with 7 tools"), t.screen.text()
+        assert t.wait_for(r"wants the user to sign in[\s\S]*Your browser is opening this page[\s\S]*Signed in to again[\s\S]*again works, with 9 tools[\s\S]*What can the model use of again\?[\s\S]*Enter for 1:"), t.screen.text()
+        t.send("2\r")
+        assert t.wait_for(r"The model can use all its tools"), t.screen.text()
+        until("it is written", lambda: re.search(r"again +9 tools, read and write", box.pib("mcp").stdout))
+        # The same in `/mcp`.
+        ui = Ui(box, "--threads")
+        ui.do("/mcp" + ENTER, r"Ctrl\+N adds one")
+        ui.do("\x0e", r"❯ Command")
+        ui.do(gate.far.url + ENTER + "inside" + ENTER + ENTER, r"❯ Key")
+        ui.do(ENTER, r"Let the MCP server inside run\?")
+        ui.do(DOWN + ENTER, r"inside, which asks you to sign in[\s\S]*❯ Sign in")
+        ui.do(ENTER, r"Signed in to inside[\s\S]*What can the model use of inside\?[\s\S]*❯ 1?\.? ?Read only +7 tools")
+        ui.do(ENTER, r"The model can use 7 of its 9 tools")
+        ui.do(ESC + ESC)
+        ui.leave()
 
 
 def test_mcp_signin_screen(box):

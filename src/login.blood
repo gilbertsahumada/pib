@@ -305,8 +305,9 @@ fn sign_in_here(mut s: SignIn, browser: bool) needs { Sys, std.sys.Tty } {
     if s.about.len() > 0 { let _ = out_line("${s.about}.") }
     let opened: bool = browser && open_page(s.url)
     let _ = out_line("${if opened { "Your browser is opening this page. Sign in there, and come back:" } else { "Open this page in your browser, sign in there, and come back:" }}\n\n${s.url}\n")
-    if std.sys.Stdio.is_tty(0) { let _ = out_line("If the browser is on another machine it can't come back by itself: copy the address\nthat it ends at, paste it here and press Enter (it is not shown). Ctrl+C gives up.") }
+    // Before it is asked for, or what comes at once would be shown, and lost.
     let mode: Option<std.sys.TtyMode> = hide_typing()
+    if std.sys.Stdio.is_tty(0) { let _ = out_text("If the browser is on another machine it can't come back by itself: copy the address\r\nthat it ends at, paste it here and press Enter (it is not shown). Ctrl+C gives up.\r\n") }
     let line: HiddenLine = HiddenLine {}
     while !s.over {
         // Without a terminal nobody can paste anything.

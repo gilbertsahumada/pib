@@ -136,12 +136,17 @@ priv fn try_plugin(config: Config, p: Plugin, asked: str, cwd: str) -> u8 needs 
 }
 
 priv fn says_yes(question: str) -> bool needs { Sys } {
-    let _ = out_text("\n$question (y/n) ")
+    let said: str = std.text.lower(typed_line("\n$question (y/n) ") ?? "")
+    said == "y" || said == "yes"
+}
+
+/// What the user writes in the terminal after `question`, or nothing if they leave.
+fn typed_line(question: str) -> Option<str> needs { Sys } {
+    let _ = out_text(question)
     let input: std.bytes.Bytes = std.bytes.Bytes.new()
     let line: Option<str> = .None
     while line is .None && read_stdin(mut input, 1000000000) { line = take_line(mut input) }
-    let said: str = std.text.lower((line ?? "").trim())
-    said == "y" || said == "yes"
+    .Some((line ?? return .None).trim().clone())
 }
 
 /// Allows a plugin once the user agrees. One that is not in Blood runs only after that.

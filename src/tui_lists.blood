@@ -799,6 +799,8 @@ priv fn list_key(mut ui: Ui, mut h: Hub, mut p: Picker, key: Press) -> bool need
             scope_key(mut ui, mut h, mut p, key.key)
         } else if p.kind == "mcp" {
             mcp_key_pressed(mut ui, mut h, mut p, key.key)
+        } else if p.kind == "mcp-tools" {
+            mcp_tools_key(mut ui, mut h, mut p, key.key)
         } else if p.kind == "references" {
             references_key(mut ui, h, mut p, key.key)
         } else {

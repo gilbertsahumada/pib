@@ -11,14 +11,14 @@ pib mcp add firecrawl --header 'Authorization: Bearer ${FIRECRAWL_API_KEY}' http
 pib mcp add sentry https://mcp.sentry.dev/mcp
 ```
 
-Or write `/mcp` and press Ctrl+N. pib shows what it runs, or where it is, and asks you once: whether it runs, and whether the model can also [change things](#only-looking) with it. If you say yes, it starts the server, says which tools it has, and the sessions that are open have them from their next message on.
+Or write `/mcp` and press Ctrl+N. pib shows what it runs, or where it is, and asks you whether it runs. If you say yes, it starts the server, and asks [what the model can use](#what-the-model-can-use) of the tools that it has. The sessions that are open have them from their next message on.
 
 | | |
 |---|---|
 | `/mcp` | The servers you have and what each one is doing. Enter looks inside, where you can also turn it off or start it again |
 | `pib mcp` | The same from a terminal |
 | `pib mcp check [name]` | Starts it and says which tools it has, or why it does not work |
-| `pib mcp allow <name>` | For one that is written down and has not been allowed, or to change what the model can do with it: `--changes` lets it change things |
+| `pib mcp allow <name>` | For one that is written down and has not been allowed, or to change what the model can use of it |
 | `pib mcp login <name>`, `pib mcp logout <name>` | [Signs in](#signing-in) to one, and ends that |
 | `pib mcp off <name>`, `pib mcp on <name>` | Leaves it out for a while |
 | `pib mcp remove <name>` | Takes it off |
@@ -44,15 +44,23 @@ pib registers itself as "pib" at each sign-in. Where only known apps can sign in
 }
 ```
 
-pib asks for all that the server says that it has, which may include changing things: many services don't offer less. What the model can do with that is [another matter](#only-looking). `scope` in `oauth` asks for less: `"oauth": { "scope": "org:read" }`.
+pib asks for all that the server says that it has, which may include changing things: many services don't offer less. What the model can do with that is [another matter](#what-the-model-can-use). `scope` in `oauth` asks for less: `"oauth": { "scope": "org:read" }`.
 
-## Only looking
+## What the model can use
 
-A server often has tools to look at things and others to change or delete them. Unless you say otherwise, the model only gets the first ones: when it tries another, nothing happens, and it hears that only you can allow it.
+A server often has tools to look at things and others to change or delete them. Once it has said which ones it has, pib asks you what the model can use:
 
-You choose when you add a server, and can change your mind at any time: in `/mcp`, inside the server, with **Let it change things** and **Only let it look**, or with `pib mcp allow <name> --changes` and the same without it. It counts at once, for the sessions that are open too.
+| | |
+|---|---|
+| **Read only** | The tools that only look at things. It is this until you answer |
+| **Read and write** | All of them, and pib doesn't ask you each time |
+| **Choose the tools** | The ones that you pick, one by one. Those that the server gets later stay out |
 
-Servers say of each tool whether it only looks (`readOnlyHint`), and pib takes their word for it. A tool that says nothing counts as one that changes things, so with some servers the model can't use any until you let it. This is a guard against mistakes of the model, and no protection from a server that lies.
+When all its tools only look, there is nothing to ask. You can change your mind at any time, and it counts at once, for the sessions that are open too: in `/mcp`, inside the server, with **Choose what the model can use**, or with `pib mcp allow <name>`. Without a terminal, `pib mcp add` and `allow` take `--yes --write` for all the tools and `--yes --tools 'find_*,get_issue'` for some.
+
+The model doesn't get the other tools. When it tries one, nothing happens, and it hears that only you can allow it.
+
+Servers say of each tool whether it only looks (`readOnlyHint`), and pib takes their word for it. A tool that says nothing counts as one that changes things, so with some servers the model can't use any until you choose. This is a guard against mistakes of the model, and no protection from a server that lies.
 
 ## Before you say yes
 

@@ -38,20 +38,24 @@ fn mcp_output(r: McpReply) -> ToolOutput {
     ToolOutput { content, is_error: r.failed }
 }
 
+/// The servers as the files have them now. Apart from `refresh_mcp`, which also changes the tools of the
+/// session, between its turns.
+priv fn Agent.mcp_now(mut a: Agent) -> McpSet needs { Sys } {
+    let now: McpSet = a.mcp.clone()
+    if now.refresh() { a.servers.keep(now) }
+    now
+}
+
 /// Runs call `i`, which is for an MCP server.
 fn run_mcp(mut a: Agent, i: u64) needs { Sys } {
     let call: Block = a.slots[i].call.clone()
-    a.servers.ask(a.mcp, "", call.id, call.name, j_parse(call.text) ?? .Null)
+    a.servers.ask(a.mcp_now(), "", call.id, call.name, j_parse(call.text) ?? .Null)
 }
 
 /// Goes on with the servers that owe an answer, waiting at most `wait`.
 fn step_mcp(mut a: Agent, wait: u64) needs { Sys } {
     if a.servers.idle() { return }
-    if a.servers.holds() {
-        // Apart from `refresh_mcp`, which also changes the tools of the session, between its turns.
-        let now: McpSet = a.mcp.clone()
-        if now.refresh() { a.servers.keep(now) }
-    }
+    if a.servers.holds() { let _ = a.mcp_now() }
     a.servers.step(wait)
     a.servers.note_fresh(a.mcp.dir)
     for r in a.servers.take() {

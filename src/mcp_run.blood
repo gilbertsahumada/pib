@@ -26,6 +26,22 @@ pub struct McpTool {
     pub looks: bool = false
 }
 
+/// Those that only look, and those that may change things.
+pub fn sorted_tools(tools: Vec<McpTool>) -> (Vec<McpTool>, Vec<McpTool>) {
+    let (reading, rest): (Vec<McpTool>, Vec<McpTool>) = ([], [])
+    for t in tools { if t.looks { reading.push(t.clone()) } else { rest.push(t.clone()) } }
+    (reading, rest)
+}
+
+pub fn tool_names(tools: Vec<McpTool>) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in tools { out.push(t.name.clone()) }
+    out
+}
+
+/// Whether the user has yet to say what the model can use of `tools`. There is nothing to say when all only look.
+pub fn McpServer.to_choose(m: McpServer, tools: Vec<McpTool>) -> bool { m.reach is .Unasked && tools.any({ t => !t.looks }) }
+
 pub struct McpReply {
     /// Whoever asked.
     pub key: str
@@ -283,7 +299,7 @@ priv fn tools_found(tools: Vec<McpTool>, search: str) -> Vec<McpTool> {
 }
 
 /// Whether the model may use `tool`.
-priv fn McpProcess.lets(p: McpProcess, tool: str) -> bool { p.server.changes || p.tools.any({ t => t.name == tool && t.looks }) }
+priv fn McpProcess.lets(p: McpProcess, tool: str) -> bool { p.tools.any({ t => t.name == tool && p.server.reach.lets(t.name, t.looks) }) }
 
 /// The calls that have not gone out yet are looked at again before they do.
 priv fn McpProcess.take_back(mut p: McpProcess) {
@@ -296,7 +312,7 @@ priv fn McpProcess.take_back(mut p: McpProcess) {
 /// Those of its tools that the model may use, and the names of the rest.
 priv fn McpProcess.usable(p: McpProcess) -> (Vec<McpTool>, Vec<str>) {
     let (out, rest): (Vec<McpTool>, Vec<str>) = ([], [])
-    for t in p.tools { if p.server.changes || t.looks { out.push(t.clone()) } else { rest.push(t.name.clone()) } }
+    for t in p.tools { if p.server.reach.lets(t.name, t.looks) { out.push(t.clone()) } else { rest.push(t.name.clone()) } }
     (out, rest)
 }
 
@@ -304,7 +320,8 @@ priv fn McpProcess.usable(p: McpProcess) -> (Vec<McpTool>, Vec<str>) {
 priv fn McpProcess.told(p: McpProcess, search: str) -> str {
     let (tools, rest) = p.usable()
     if rest.len() == 0 { return tools_told(p.server.name, tools, search) }
-    let about: str = "The user only lets you look in ${p.server.name}, so you can't use ${if rest.len() == 1 { "this one, which" } else { "these, which" }} may change things: ${brief(std.text.join(rest, ", "), 2000)}"
+    let names: str = brief(std.text.join(rest, ", "), 2000)
+    let about: str = if p.server.reach is .These { .. } { "The user has not let you use ${if rest.len() == 1 { "this one" } else { "these" }} of ${p.server.name}: $names" } else { "The user only lets you look in ${p.server.name}, so you can't use ${if rest.len() == 1 { "this one, which" } else { "these, which" }} may change things: $names" }
     if tools.len() == 0 || tools_found(tools, search).len() == 0 && tools_found(p.tools, search).len() > 0 { about } else { "${tools_told(p.server.name, tools, search)}\n\n$about" }
 }
 
@@ -350,9 +367,8 @@ pub fn McpServers.keep(mut c: McpServers, set: McpSet) needs { Sys } {
             if m.state == .On && m.name == c.all[k].server.name && m.sha == c.all[k].server.sha && m.project == c.all[k].server.project {
                 there = true
                 // What the model may do with it counts at once.
-                let narrowed: bool = c.all[k].server.changes && !m.changes
                 c.all[k].server = m.clone()
-                if narrowed { c.all[k].take_back() }
+                c.all[k].take_back()
             }
         }
         if !there { c.end(k, "the user turned it off") }
@@ -712,7 +728,9 @@ priv fn McpServers.advance(mut c: McpServers, k: u64) needs { Sys } {
                 continue
             }
             if one.id == 0 && !c.all[k].lets(one.tool) {
-                c.reply(one.key, "${one.tool} may change things, and the user only lets you look in ${c.all[k].server.name}. It has not been used. Only they can allow it: in /mcp, or with `pib mcp allow ${c.all[k].server.name} --changes`", true)
+                let name: str = c.all[k].server.name.clone()
+                let why: str = if c.all[k].server.reach is .These { .. } { "The user has not let you use ${one.tool} in $name" } else { "${one.tool} may change things, and the user only lets you look in $name" }
+                c.reply(one.key, "$why. It has not been used. Only they can allow it: in /mcp, or with `pib mcp allow $name`", true)
                 continue
             }
             if one.id == 0 {
@@ -926,8 +944,15 @@ priv fn McpServers.listed(mut c: McpServers, k: u64, result: std.json.Value, pro
     // One that is there twice, and looks only once, doesn't only look.
     let changers: Vec<str> = []
     for t in c.all[k].coming { if !t.looks { changers.push(t.name.clone()) } }
-    for i in 0..c.all[k].coming.len() { if changers.contains(c.all[k].coming[i].name) { c.all[k].coming[i].looks = false } }
-    c.all[k].tools = std.mem.replace(mut c.all[k].coming, [])
+    let names: Vec<str> = []
+    c.all[k].tools = []
+    for t in std.mem.replace(mut c.all[k].coming, []) {
+        if names.contains(t.name) { continue }
+        names.push(t.name.clone())
+        let one: McpTool = t.clone()
+        one.looks = !changers.contains(t.name)
+        c.all[k].tools.push(one)
+    }
     if !c.fresh.contains(c.all[k].server.name) { c.fresh.push(c.all[k].server.name.clone()) }
     c.all[k].phase = .Ready
 }
